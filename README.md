@@ -8,7 +8,7 @@ Zero-Trust Secrets & Key Management Daemon (KMS / Ephemeral Vault) in pure **NC 
 
 | Feature | Implementation |
 |---|---|
-| Compile-time Lease Safety | `linear struct SecretLease` — must be consumed by `veil_lease_revoke` |
+| Compile-time Lease Safety | `linear struct SecretLease`: must be consumed by `veil_lease_revoke` |
 | Pure Crypto Core (`uses []`) | `crypto_kdf` + `XChaCha20-Poly1305` AEAD + Keyed BLAKE2b-256 Encrypt-then-MAC (`ct_eq`) |
 | Key Rotation & Transit | Versioned keys (`v1..vN`) with tenant-bound AAD (`VENC1:<ver>:<nonce>:<ct>:<mac>`) |
 | Tamper-Evident Audit | Append-only BLAKE2b-256 Merkle-chained WAL (`wal.veil`) with `verify` |
