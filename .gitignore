@@ -1,0 +1,16 @@
+# Build & runtime artifacts
+/target/
+/dist/
+/build/
+/.nc-cache/
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+*.wal
+*.key
+*.tmp
+/data/
+.DS_Store
+src/.nc/

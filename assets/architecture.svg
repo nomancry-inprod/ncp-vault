@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 360" width="900" height="360">
+  <rect width="900" height="360" rx="12" fill="#0b1120"/>
+  <rect x="0.5" y="0.5" width="899" height="359" rx="11.5" fill="none" stroke="#1e293b"/>
+  <text x="36" y="42" fill="#f8fafc" font-family="sans-serif" font-size="20" font-weight="700">nomancry-inprod/veil — Zero-Trust Secrets &amp; KMS Daemon (:7434)</text>
+  <text x="36" y="64" fill="#94a3b8" font-family="monospace" font-size="12">Pure NC (.nc) · linear struct SecretLease · XChaCha20-Poly1305 AEAD · BLAKE2b Merkle WAL</text>
+  <rect x="36" y="100" width="180" height="190" rx="10" fill="#111827" stroke="#334155"/>
+  <text x="126" y="135" text-anchor="middle" fill="#38bdf8" font-family="monospace" font-size="13" font-weight="700">Callers</text>
+  <text x="126" y="170" text-anchor="middle" fill="#cbd5e1" font-family="monospace" font-size="11">strata (:7432)</text>
+  <text x="126" y="198" text-anchor="middle" fill="#cbd5e1" font-family="monospace" font-size="11">conduit (:7433)</text>
+  <text x="126" y="226" text-anchor="middle" fill="#cbd5e1" font-family="monospace" font-size="11">aegis (:7435)</text>
+  <text x="126" y="254" text-anchor="middle" fill="#cbd5e1" font-family="monospace" font-size="11">stash (:7437)</text>
+  <rect x="260" y="100" width="380" height="190" rx="10" fill="#111827" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="450" y="132" text-anchor="middle" fill="#f8fafc" font-family="monospace" font-size="13" font-weight="700">Veil Engine (HTTP/1.1 + ct_eq Auth)</text>
+  <rect x="280" y="150" width="160" height="55" rx="6" fill="#172133" stroke="#34d399"/>
+  <text x="360" y="174" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="11" font-weight="700">AEAD Core (uses [])</text>
+  <text x="360" y="192" text-anchor="middle" fill="#94a3b8" font-family="monospace" font-size="10">XChaCha20 + MAC</text>
+  <rect x="460" y="150" width="160" height="55" rx="6" fill="#172133" stroke="#a78bfa"/>
+  <text x="540" y="174" text-anchor="middle" fill="#a78bfa" font-family="monospace" font-size="11" font-weight="700">Transit &amp; Rotate</text>
+  <text x="540" y="192" text-anchor="middle" fill="#94a3b8" font-family="monospace" font-size="10">Versioned v1..vN</text>
+  <rect x="280" y="220" width="340" height="50" rx="6" fill="#0f172a" stroke="#fbbf24"/>
+  <text x="450" y="242" text-anchor="middle" fill="#fde68a" font-family="monospace" font-size="11" font-weight="700">linear struct SecretLease</text>
+  <text x="450" y="259" text-anchor="middle" fill="#94a3b8" font-family="monospace" font-size="10">Compile-time guaranteed revoke (zero leak)</text>
+  <rect x="684" y="100" width="180" height="190" rx="10" fill="#111827" stroke="#fbbf24"/>
+  <text x="774" y="135" text-anchor="middle" fill="#fbbf24" font-family="monospace" font-size="13" font-weight="700">Durable State</text>
+  <text x="774" y="175" text-anchor="middle" fill="#cbd5e1" font-family="monospace" font-size="11">wal.veil</text>
+  <text x="774" y="203" text-anchor="middle" fill="#94a3b8" font-family="monospace" font-size="10">BLAKE2b Merkle</text>
+  <text x="774" y="235" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="11">/metrics -> pulse</text>
+</svg>
