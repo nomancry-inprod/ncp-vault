@@ -60,6 +60,8 @@ pub fn veil_apply_wal_line(v_in: VeilVault, line: str) -> res[VeilVault, str] {
     if str_eq(op, "PUT") {
         if v.secrets.get(name).is_none() {
             v.secret_count = v.secret_count + 1
+            if str_len(v.secret_names_nl) == 0 { v.secret_names_nl = name }
+            else { v.secret_names_nl = str_concat(v.secret_names_nl, str_concat("\n", name)) }
         }
         v.secrets.set(name, payload)
         v.secret_versions.set(name, ver)
@@ -152,6 +154,9 @@ pub fn veil_rotate_key(v_in: VeilVault, name: str) -> res[VeilVault, str]
 pub fn veil_lease_open(v_in: VeilVault, tenant: str, name: str, ttl_ms: i64, key: secret[bytes[32]]) -> LeaseOutcome
     uses [FS.Write, Clock]
 {
+    if ttl_ms <= 0 {
+        return LeaseOutcome { vault: v_in, lease_id: "", secret_name: name, secret_value: "", key_version: 0, expires_at_ms: 0, err: "invalid ttl_ms" }
+    }
     let scoped: str = str_concat(tenant, str_concat("::", name))
     let stored: str = v_in.secrets.get(scoped).unwrap_or("")
     if str_len(stored) == 0 {
