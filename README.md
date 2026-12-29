@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/brand/logo-y2k.png" width="280" alt="ncp-vault logo">
+</p>
+
 # nomancry-inprod/ncp-vault
 
 Zero-Trust Secrets & Key Management Daemon (KMS / Ephemeral Vault) in pure **NC (`.nc`)**. Default port `:7434`.
