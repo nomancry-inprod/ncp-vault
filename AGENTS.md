@@ -1,6 +1,6 @@
 # Agents guide
 
-`nomancry-inprod/veil` (`0.2.0`) is a secrets and key management daemon written in pure NC (`.nc`). It stores encrypted secrets in `wal.veil` and exposes a CLI and HTTP/1.1 server on `127.0.0.1:7434`.
+`nomancry-inprod/ncp-vault` (`0.2.0`) is a secrets and key management daemon written in pure NC (`.nc`). It stores encrypted secrets in `wal.veil` and exposes a CLI and HTTP/1.1 server on `127.0.0.1:7434`.
 
 ## Repository layout
 
