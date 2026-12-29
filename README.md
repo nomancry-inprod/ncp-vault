@@ -1,4 +1,4 @@
-# nomancry-inprod/veil
+# nomancry-inprod/ncp-vault
 
 Zero-Trust Secrets & Key Management Daemon (KMS / Ephemeral Vault) in pure **NC (`.nc`)**. Default port `:7434`.
 

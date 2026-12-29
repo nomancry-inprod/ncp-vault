@@ -1,5 +1,5 @@
 [package]
-name = "veil"
+name = "ncp-vault"
 version = "0.2.0"
 entry = "src/main.nc"
 
