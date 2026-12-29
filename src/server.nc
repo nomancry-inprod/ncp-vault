@@ -98,7 +98,7 @@ pub fn http_extract_header(raw_req: str, header_name: str) -> str {
 }
 
 pub fn http_verify_bearer(raw_req: str, expected_token: str) -> bool {
-    if str_len(expected_token) == 0 { return true }
+    if str_len(expected_token) == 0 { return false }
     let auth: str = http_extract_header(raw_req, "Authorization")
     if !str_starts_with(auth, "Bearer ") { return false }
     return ct_eq(str_slice(auth, 7, str_len(auth)), expected_token)
