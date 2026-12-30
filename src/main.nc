@@ -50,7 +50,12 @@ pub fn main() -> i64
     let dir: str = cli_flag("--dir").unwrap_or("./veil_data")
     let pass: str = cli_flag("--master-pass").unwrap_or("veil-dev-passphrase")
     let auth: str = cli_flag("--auth-token").unwrap_or("")
-    let port: i64 = parse_i64(cli_flag("--port").unwrap_or("7434"))
+    let port_res: res[ListenPort, str] = parse_listen_port(cli_flag("--port").unwrap_or("7434"))
+    let mut port: i64 = 7434
+    match port_res {
+        Ok(p) => { port = p.raw() }
+        Err(e) => { print(str_concat("error: invalid --port: ", e)) return 1 }
+    }
     let master_key: secret[bytes[32]] = veil_derive_key(secret(pass), 1, "veil-root")
 
     let q: str = cli_flag("--q").unwrap_or("STATS")
@@ -288,5 +293,38 @@ pub fn test_find_char_across_windows() {
         assert(find_char(s, "|", 0) == at)
         assert(find_char(s, "|", at) == at)
         assert(find_char(s, "|", at + 1) == at + 5)
+    }
+}
+
+pub fn test_veil_validated_port_boundaries() {
+    let fixed: ListenPort = ListenPort(7434)
+    assert_eq(fixed.raw(), 7434)
+    match parse_listen_port("0") {
+        Ok(p) => assert_eq(p.raw(), 0),
+        Err(_) => assert(false),
+    }
+    match parse_listen_port("65535") {
+        Ok(p) => assert_eq(p.raw(), 65535),
+        Err(_) => assert(false),
+    }
+    match parse_listen_port("-1") {
+        Ok(_) => assert(false),
+        Err(_) => assert(true),
+    }
+    match parse_listen_port("65536") {
+        Ok(_) => assert(false),
+        Err(_) => assert(true),
+    }
+    match parse_listen_port("+7434") {
+        Ok(_) => assert(false),
+        Err(_) => assert(true),
+    }
+    match parse_listen_port(" 7434") {
+        Ok(_) => assert(false),
+        Err(_) => assert(true),
+    }
+    match parse_listen_port("secret-bad-port-sentinel") {
+        Ok(_) => assert(false),
+        Err(msg) => assert(!str_contains(msg, "secret-bad-port-sentinel")),
     }
 }
