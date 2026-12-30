@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: nomancry-inprod/setup-nc@v1
         with:
-          version: v4.4.0
+          version: v0.0.41
       - name: Check, test & build
         run: |
           nc check --manifest nc.toml
