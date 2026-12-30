@@ -30,9 +30,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: nomancry-inprod/setup-nc@v1
+      # The v1 tag predates the rename to nc and installs a different binary.
+      - uses: nomancry-inprod/setup-nc@5d3357aa4689bef93d5cf49133f11ba56e8a9ca1
         with:
-          version: latest
+          version: v4.0.0
       - name: Check, test & build
         run: |
           nc check --manifest nc.toml
