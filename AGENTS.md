@@ -11,7 +11,9 @@
 - `src/vql.nc`: VeilQL command parser and dispatcher.
 - `src/client.nc`: embedded `VeilClient` wrapper and service token rotation helper.
 - `src/server.nc`: HTTP/1.1 request parser, bearer auth check, route dispatch, and TCP listener loop.
-- `src/main.nc`: CLI entry point and 5 unit tests.
+- `src/lock.nc`: single-writer lock for a vault directory (`writer.<random>.lock` with a heartbeat).
+- `src/main.nc`: CLI entry point and unit tests.
+- `tests/e2e.py`: process-level checks (crash, concurrency, HTTP framing) run in CI against the built binary.
 
 ## Commands
 
@@ -19,6 +21,7 @@
 nc check --manifest nc.toml
 nc test src/main.nc
 nc build --release src/main.nc
+python tests/e2e.py <path-to-built-binary>
 ./veil serve --dir ./veil_data --port 7434 --auth-token "$VEIL_TOKEN" --master-pass "$VEIL_PASS"
 ```
 
@@ -27,4 +30,6 @@ nc build --release src/main.nc
 - Keep `src/merkle.nc` and `src/crypto_vault.nc` pure (`uses []`).
 - Preserve `linear struct SecretLease` consumption via `veil_lease_revoke`.
 - Compare hashes, MACs, and bearer tokens with `ct_eq`.
+- Validate WAL frames before writing them, and write only through `veil_write_lines`.
+- Take the writer lock before opening a vault that will be written or repaired.
 - Do not commit `.wal`, `.key`, `.tmp`, or `/data/` artifacts.

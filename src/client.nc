@@ -5,12 +5,14 @@ import merkle
 import crypto_vault
 import engine
 
-// Typed embedded Veil SDK + Strata/Conduit/Aegis/Stash service token rotation bridge.
+// Typed embedded Veil SDK + ncp-db/Conduit/Aegis/Stash service token rotation bridge.
 pub struct VeilClient {
     tenant: str,
     vault: VeilVault,
 }
 
+// Embedded use takes no writer lock. Hold one from `veil_lock_acquire` if another
+// process can open the same directory.
 pub fn veil_client_open(dir: str, tenant: str) -> res[VeilClient, str]
     uses [FS.Read, FS.Write]
 {
@@ -22,7 +24,7 @@ pub fn veil_client_open(dir: str, tenant: str) -> res[VeilClient, str]
 }
 
 pub fn veil_client_rotate_service_token(c_in: VeilClient, service_name: str, new_token: str, master_key: secret[bytes[32]]) -> res[VeilClient, str]
-    uses [FS.Write, Clock]
+    uses [FS.Read, FS.Write, Clock]
 {
     let r1: res[VeilVault, str] = veil_rotate_key(c_in.vault, service_name)
     match r1 {

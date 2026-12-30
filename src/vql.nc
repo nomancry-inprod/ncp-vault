@@ -36,6 +36,11 @@ pub fn rest_after_tok(s: str, skip_count: i64) -> str {
     return str_slice(trimmed, pos, n)
 }
 
+pub fn veil_vql_is_read_only(query: str) -> bool {
+    let op: str = tok_at(query, 0)
+    return str_eq(op, "STATS") || str_eq(op, "VERIFY")
+}
+
 pub fn veil_exec_vql(v_in: VeilVault, query: str, master_key: secret[bytes[32]]) -> CmdResult
     uses [FS.Read, FS.Write, Clock]
 {
@@ -103,7 +108,7 @@ pub fn veil_exec_vql(v_in: VeilVault, query: str, master_key: secret[bytes[32]])
     }
     if str_eq(op, "VERIFY") {
         let vr: VerifyResult = veil_verify_on_disk(v_in)
-        return CmdResult { vault: v_in, ok: vr.ok, status: 200, body_json: str_concat("{\"ok\":", str_concat(json_encode_bool(vr.ok), str_concat(",\"frames\":", str_concat(i64_to_str(vr.checked_frames), "}")))) }
+        return CmdResult { vault: v_in, ok: vr.ok, status: 200, body_json: str_concat("{\"ok\":", str_concat(json_encode_bool(vr.ok), str_concat(",\"frames\":", str_concat(i64_to_str(vr.checked_frames), str_concat(",\"torn_tail\":", str_concat(json_encode_bool(vr.torn_tail), "}")))))) }
     }
     return CmdResult { vault: v_in, ok: false, status: 400, body_json: "{\"ok\":false,\"error\":\"unknown VeilQL command\"}" }
 }

@@ -21,6 +21,7 @@ pub struct VerifyResult {
     ok: bool,
     checked_frames: i64,
     merkle_root: str,
+    torn_tail: bool,
     err: str,
 }
 
@@ -63,4 +64,16 @@ pub struct VeilVault {
     revoked_leases: i64,
     transit_ops: i64,
     secret_count: i64,
+    wal_valid_len: i64,
+    torn_tail: bool,
+    lock_path: str,
+}
+
+pub struct WalFrame {
+    seq: i64,
+    op: str,
+    name: str,
+    ver: i64,
+    payload: str,
+    hash: str,
 }

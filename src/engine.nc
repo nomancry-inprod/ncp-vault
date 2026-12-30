@@ -24,12 +24,16 @@ pub fn veil_empty(dir: str) -> VeilVault {
         revoked_leases: 0,
         transit_ops: 0,
         secret_count: 0,
+        wal_valid_len: 0,
+        torn_tail: false,
+        lock_path: "",
     }
 }
 
-pub fn veil_apply_wal_line(v_in: VeilVault, line: str) -> res[VeilVault, str] {
+// Checks a line against the chain without touching vault state, so callers can
+// reject it before anything reaches the disk.
+pub fn veil_decode_frame(line: str, last_seq: i64, last_hash: str) -> res[WalFrame, str] {
     let trimmed: str = str_trim(line)
-    if str_len(trimmed) == 0 { return Ok(v_in) }
     let p1: i64 = find_char(trimmed, "|", 0)
     let p2: i64 = find_char(trimmed, "|", p1 + 1)
     let p3: i64 = find_char(trimmed, "|", p2 + 1)
@@ -49,95 +53,144 @@ pub fn veil_apply_wal_line(v_in: VeilVault, line: str) -> res[VeilVault, str] {
     let h: str = str_slice(trimmed, p6 + 1, p7)
     let payload: str = str_slice(trimmed, p7 + 1, str_len(trimmed))
 
-    if seq != v_in.seq + 1 { return Err("WAL sequence discontinuity") }
-    if !ct_eq(prev, v_in.last_hash) { return Err("WAL prev_hash chain break") }
+    if seq != last_seq + 1 { return Err("WAL sequence discontinuity") }
+    if !ct_eq(prev, last_hash) { return Err("WAL prev_hash chain break") }
     let expected: str = veil_frame_hash(seq, ts_ms, op, name, ver, payload, prev)
     if !ct_eq(h, expected) { return Err("WAL BLAKE2b Merkle tamper detected") }
+    return Ok(WalFrame { seq: seq, op: op, name: name, ver: ver, payload: payload, hash: h })
+}
 
+pub fn veil_apply_frame(v_in: VeilVault, f: WalFrame) -> VeilVault {
     let mut v: VeilVault = v_in
-    v.seq = seq
-    v.last_hash = h
-    if str_eq(op, "PUT") {
-        if v.secrets.get(name).is_none() {
+    v.seq = f.seq
+    v.last_hash = f.hash
+    if str_eq(f.op, "PUT") {
+        if v.secrets.get(f.name).is_none() {
             v.secret_count = v.secret_count + 1
-            if str_len(v.secret_names_nl) == 0 { v.secret_names_nl = name }
-            else { v.secret_names_nl = str_concat(v.secret_names_nl, str_concat("\n", name)) }
+            if str_len(v.secret_names_nl) == 0 { v.secret_names_nl = f.name }
+            else { v.secret_names_nl = str_concat(v.secret_names_nl, str_concat("\n", f.name)) }
         }
-        v.secrets.set(name, payload)
-        v.secret_versions.set(name, ver)
+        v.secrets.set(f.name, f.payload)
+        v.secret_versions.set(f.name, f.ver)
     }
-    if str_eq(op, "ROTATE") {
-        if ver > v.key_version { v.key_version = ver }
+    if str_eq(f.op, "ROTATE") {
+        if f.ver > v.key_version { v.key_version = f.ver }
     }
-    if str_eq(op, "LEASE") {
-        v.leases.set(payload, name)
-        v.lease_status.set(payload, 1)
+    if str_eq(f.op, "LEASE") {
+        v.leases.set(f.payload, f.name)
+        v.lease_status.set(f.payload, 1)
         v.active_leases = v.active_leases + 1
     }
-    if str_eq(op, "REVOKE") {
-        if v.lease_status.get(payload).unwrap_or(0) == 1 {
-            v.lease_status.set(payload, 2)
+    if str_eq(f.op, "REVOKE") {
+        if v.lease_status.get(f.payload).unwrap_or(0) == 1 {
+            v.lease_status.set(f.payload, 2)
             v.active_leases = v.active_leases - 1
             v.revoked_leases = v.revoked_leases + 1
         }
     }
-    if str_eq(op, "TRANSIT") {
+    if str_eq(f.op, "TRANSIT") {
         v.transit_ops = v.transit_ops + 1
     }
-    return Ok(v)
+    return v
 }
 
+pub fn veil_apply_wal_line(v_in: VeilVault, line: str) -> res[VeilVault, str] {
+    if str_len(str_trim(line)) == 0 { return Ok(v_in) }
+    let f: WalFrame = veil_decode_frame(line, v_in.seq, v_in.last_hash)?
+    return Ok(veil_apply_frame(v_in, f))
+}
+
+// Every acknowledged write ends in a newline, so only an unterminated last line can
+// be a torn write. A bad frame anywhere else is corruption and still fails the open.
 pub fn veil_open(dir: str) -> res[VeilVault, str]
     uses [FS.Read, FS.Write]
 {
     if !fs_exists(dir) {
-        let mk: res[i64, str] = fs_mkdir(dir)
-        match mk {
-            Ok(_) => {}
-            Err(e) => return Err(e),
-        }
+        let _mk: i64 = fs_mkdir(dir)?
     }
     let mut v: VeilVault = veil_empty(dir)
-    if fs_exists(v.wal_path) {
-        let raw_r: res[str, str] = fs_read(v.wal_path)
-        match raw_r {
-            Err(e) => return Err(e),
-            Ok(buf) => {
-                let mut pos: i64 = 0
-                let total: i64 = str_len(buf)
-                while pos < total {
-                    let nl: i64 = find_char(buf, "\n", pos)
-                    let mut end: i64 = total
-                    if nl >= 0 { end = nl }
-                    let line: str = str_slice(buf, pos, end)
-                    let ar: res[VeilVault, str] = veil_apply_wal_line(v, line)
-                    match ar {
-                        Ok(nv) => { v = nv }
-                        Err(e) => return Err(e),
-                    }
-                    if nl < 0 { pos = total } else { pos = nl + 1 }
+    if !fs_exists(v.wal_path) { return Ok(v) }
+    let buf: str = fs_read(v.wal_path)?
+    let mut pos: i64 = 0
+    let total: i64 = str_len(buf)
+    while pos < total {
+        let nl: i64 = find_char(buf, "\n", pos)
+        if nl < 0 {
+            v.torn_tail = true
+            match veil_apply_wal_line(v, str_slice(buf, pos, total)) {
+                Ok(nv) => {
+                    v = nv
+                    v.wal_valid_len = total
                 }
+                Err(_) => {}
             }
+            return Ok(v)
         }
+        v = veil_apply_wal_line(v, str_slice(buf, pos, nl))?
+        pos = nl + 1
+        v.wal_valid_len = pos
     }
     return Ok(v)
 }
 
-pub fn veil_append(v_in: VeilVault, op: str, name: str, ver: i64, payload: str) -> res[VeilVault, str]
-    uses [FS.Write, Clock]
+// Cuts the WAL back to its valid prefix. Only the writer-lock holder may call this:
+// the "torn" bytes could be another process's append in progress.
+pub fn veil_repair(v_in: VeilVault) -> res[VeilVault, str]
+    uses [FS.Read, FS.Write]
 {
-    let ts_ms: i64 = clock_now_ms()
-    let next_seq: i64 = v_in.seq + 1
-    let line: str = veil_encode_wal_line(next_seq, ts_ms, op, name, ver, payload, v_in.last_hash)
-    let ap: res[i64, str] = fs_append(v_in.wal_path, line)
-    match ap {
-        Err(e) => return Err(e),
-        Ok(_) => return veil_apply_wal_line(v_in, line),
+    let mut v: VeilVault = v_in
+    if fs_exists(v.wal_path) {
+        let raw: str = fs_read(v.wal_path)?
+        if str_len(raw) < v.wal_valid_len { return Err("WAL is shorter than its committed length") }
+        let mut prefix: str = str_slice(raw, 0, v.wal_valid_len)
+        if str_len(prefix) > 0 && !str_ends_with(prefix, "\n") { prefix = str_concat(prefix, "\n") }
+        let _n: i64 = fs_write_atomic(v.wal_path, prefix)?
+        v.wal_valid_len = str_len(prefix)
+    }
+    v.torn_tail = false
+    return Ok(v)
+}
+
+// `lines` must already be validated against `v`. Returns the new WAL length.
+fn veil_write_lines(v: VeilVault, lines: str) -> res[i64, str]
+    uses [FS.Read, FS.Write]
+{
+    if v.torn_tail { return Err("WAL has a torn tail: repair it before writing") }
+    if str_len(v.lock_path) > 0 && !fs_exists(v.lock_path) { return Err("vault writer lock lost") }
+    match fs_append(v.wal_path, lines) {
+        Ok(_) => return Ok(v.wal_valid_len + str_len(lines)),
+        Err(e) => {
+            // The append may have written part of the data; the next one must not land after it.
+            match veil_repair(v) {
+                Ok(_) => {}
+                Err(_) => {
+                    // Give up the lock so no further write is accepted. The next open repairs the tail.
+                    if str_len(v.lock_path) > 0 { let _rm: res[i64, str] = fs_remove(v.lock_path) }
+                }
+            }
+            return Err(e)
+        }
     }
 }
 
+pub fn veil_wal_field_ok(s: str) -> bool {
+    return !str_contains(s, "|") && !str_contains(s, "\n") && !str_contains(s, "\r")
+}
+
+pub fn veil_append(v_in: VeilVault, op: str, name: str, ver: i64, payload: str) -> res[VeilVault, str]
+    uses [FS.Read, FS.Write, Clock]
+{
+    if !veil_wal_field_ok(name) { return Err("invalid name: '|' and line breaks are not allowed") }
+    let line: str = veil_encode_wal_line(v_in.seq + 1, clock_now_ms(), op, name, ver, payload, v_in.last_hash)
+    let f: WalFrame = veil_decode_frame(line, v_in.seq, v_in.last_hash)?
+    let new_len: i64 = veil_write_lines(v_in, line)?
+    let mut v: VeilVault = veil_apply_frame(v_in, f)
+    v.wal_valid_len = new_len
+    return Ok(v)
+}
+
 pub fn veil_put_secret(v_in: VeilVault, tenant: str, name: str, plaintext: str, key: secret[bytes[32]]) -> res[VeilVault, str]
-    uses [FS.Write, Clock]
+    uses [FS.Read, FS.Write, Clock]
 {
     let scoped: str = str_concat(tenant, str_concat("::", name))
     let sealed: str = veil_aead_seal(key, v_in.seq + 1, tenant, name, v_in.key_version, plaintext)
@@ -145,14 +198,14 @@ pub fn veil_put_secret(v_in: VeilVault, tenant: str, name: str, plaintext: str, 
 }
 
 pub fn veil_rotate_key(v_in: VeilVault, name: str) -> res[VeilVault, str]
-    uses [FS.Write, Clock]
+    uses [FS.Read, FS.Write, Clock]
 {
     let next_ver: i64 = v_in.key_version + 1
     return veil_append(v_in, "ROTATE", name, next_ver, str_concat("v", i64_to_str(next_ver)))
 }
 
 pub fn veil_lease_open(v_in: VeilVault, tenant: str, name: str, ttl_ms: i64, key: secret[bytes[32]]) -> LeaseOutcome
-    uses [FS.Write, Clock]
+    uses [FS.Read, FS.Write, Clock]
 {
     if ttl_ms <= 0 {
         return LeaseOutcome { vault: v_in, lease_id: "", secret_name: name, secret_value: "", key_version: 0, expires_at_ms: 0, err: "invalid ttl_ms" }
@@ -192,7 +245,7 @@ pub fn veil_lease_begin(lease_id: str) -> SecretLease {
 
 // Consumes linear SecretLease — compile-time proof that secret handle was revoked.
 pub fn veil_lease_revoke(v_in: VeilVault, lease: SecretLease) -> res[VeilVault, str]
-    uses [FS.Write, Clock]
+    uses [FS.Read, FS.Write, Clock]
 {
     let lid: str = lease.token
     if v_in.lease_status.get(lid).unwrap_or(0) != 1 {
@@ -203,14 +256,14 @@ pub fn veil_lease_revoke(v_in: VeilVault, lease: SecretLease) -> res[VeilVault, 
 }
 
 pub fn veil_lease_revoke_by_id(v_in: VeilVault, lease_id: str) -> res[VeilVault, str]
-    uses [FS.Write, Clock]
+    uses [FS.Read, FS.Write, Clock]
 {
     let lease: SecretLease = veil_lease_begin(lease_id)
     return veil_lease_revoke(v_in, lease)
 }
 
 pub fn veil_transit_enc(v_in: VeilVault, tenant: str, key_name: str, plaintext: str, key: secret[bytes[32]]) -> TransitOutcome
-    uses [FS.Write, Clock]
+    uses [FS.Read, FS.Write, Clock]
 {
     let ct: str = veil_aead_seal(key, v_in.seq + 1, tenant, key_name, v_in.key_version, plaintext)
     let wr: res[VeilVault, str] = veil_append(v_in, "TRANSIT", key_name, v_in.key_version, "enc")
@@ -221,7 +274,7 @@ pub fn veil_transit_enc(v_in: VeilVault, tenant: str, key_name: str, plaintext: 
 }
 
 pub fn veil_transit_dec(v_in: VeilVault, tenant: str, key_name: str, ciphertext: str, key: secret[bytes[32]]) -> TransitOutcome
-    uses [FS.Write, Clock]
+    uses [FS.Read, FS.Write, Clock]
 {
     let pt_r: res[str, str] = veil_aead_open(key, tenant, key_name, ciphertext)
     match pt_r {
@@ -253,8 +306,8 @@ pub fn veil_verify_on_disk(v: VeilVault) -> VerifyResult
 {
     let re: res[VeilVault, str] = veil_open(v.dir)
     match re {
-        Err(e) => return VerifyResult { ok: false, checked_frames: 0, merkle_root: "", err: e },
-        Ok(rv) => return VerifyResult { ok: true, checked_frames: rv.seq, merkle_root: rv.last_hash, err: "" },
+        Err(e) => return VerifyResult { ok: false, checked_frames: 0, merkle_root: "", torn_tail: false, err: e },
+        Ok(rv) => return VerifyResult { ok: true, checked_frames: rv.seq, merkle_root: rv.last_hash, torn_tail: rv.torn_tail, err: "" },
     }
 }
 
@@ -303,31 +356,20 @@ pub fn veil_replicate_from(v: VeilVault, since_seq: i64) -> res[str, str]
     }
 }
 
+// All or nothing: the whole chunk is validated in memory, then written in one append.
 pub fn veil_apply_replication_chunk(v_in: VeilVault, chunk: str) -> res[VeilVault, str]
-    uses [FS.Write]
+    uses [FS.Read, FS.Write]
 {
     let mut v: VeilVault = v_in
-    let mut pos: i64 = 0
-    let total: i64 = str_len(chunk)
-    while pos < total {
-        let nl: i64 = find_char(chunk, "\n", pos)
-        let mut end: i64 = total
-        if nl >= 0 { end = nl }
-        let line: str = str_trim(str_slice(chunk, pos, end))
+    let mut lines: str = ""
+    for raw in str_split(chunk, "\n") {
+        let line: str = str_trim(raw)
         if str_len(line) > 0 {
-            let ar: res[VeilVault, str] = veil_apply_wal_line(v, line)
-            match ar {
-                Err(e) => return Err(e),
-                Ok(nv) => {
-                    let ap: res[i64, str] = fs_append(v.wal_path, str_concat(line, "\n"))
-                    match ap {
-                        Err(e) => return Err(e),
-                        Ok(_) => { v = nv }
-                    }
-                }
-            }
+            v = veil_apply_wal_line(v, line)?
+            lines = str_concat(lines, str_concat(line, "\n"))
         }
-        if nl < 0 { pos = total } else { pos = nl + 1 }
     }
+    if str_len(lines) == 0 { return Ok(v_in) }
+    v.wal_valid_len = veil_write_lines(v_in, lines)?
     return Ok(v)
 }
