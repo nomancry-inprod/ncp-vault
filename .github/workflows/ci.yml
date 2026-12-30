@@ -33,7 +33,7 @@ jobs:
       # The v1 tag predates the rename to nc and installs a different binary.
       - uses: nomancry-inprod/setup-nc@5d3357aa4689bef93d5cf49133f11ba56e8a9ca1
         with:
-          version: v4.0.0
+          version: v4.4.0
       - name: Check, test & build
         run: |
           nc check --manifest nc.toml
