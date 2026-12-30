@@ -83,26 +83,12 @@ pub fn extract_qparam(raw_path: str, key: str, fallback: str) -> str {
 }
 
 pub fn http_extract_header(raw_req: str, header_name: str) -> str {
-    let prefix: str = str_concat(header_name, ":")
-    let plen: i64 = str_len(prefix)
-    let n: i64 = str_len(raw_req)
-    let mut pos: i64 = 0
-    while pos < n {
-        let eol: i64 = find_char(raw_req, "\n", pos)
-        let mut end: i64 = n
-        if eol >= 0 { end = eol }
-        let line: str = str_trim(str_slice(raw_req, pos, end))
-        if str_len(line) == 0 { return "" }
-        if str_len(line) >= plen && str_eq(str_slice(line, 0, plen), prefix) {
-            return str_trim(str_slice(line, plen, str_len(line)))
-        }
-        if eol < 0 { return "" }
-        pos = eol + 1
-    }
-    return ""
+    return str_trim(http_parse_header(raw_req, header_name).unwrap_or(""))
 }
 
-pub fn http_verify_bearer(raw_req: str, expected_token: str) -> bool {
+pub fn http_verify_bearer(raw_req: str, expected_token: str) -> bool
+    post (out) => str_len(expected_token) > 0 || !out
+{
     if str_len(expected_token) == 0 { return false }
     let auth: str = http_extract_header(raw_req, "Authorization")
     if !str_starts_with(auth, "Bearer ") { return false }
@@ -149,6 +135,10 @@ pub fn veil_http_dispatch(v_in: VeilVault, raw_req: str, auth_token: str, master
                 Err(e) => return HttpDispatchResult { vault: v_in, response: http_json_resp(409, str_concat("{\"ok\":false,\"error\":", str_concat(json_quote(e), "}"))) },
             }
         }
+    }
+    if (str_eq(path, "/v1/compact") || str_eq(path, "/compact")) && str_eq(method, "POST") {
+        let cr: CmdResult = veil_exec_vql(v_in, "COMPACT", master_key)
+        return HttpDispatchResult { vault: cr.vault, response: http_json_resp(cr.status, cr.body_json) }
     }
     if str_eq(path, "/v1/verify") {
         let vr: VerifyResult = veil_verify_on_disk(v_in)
@@ -203,7 +193,9 @@ fn http_frame_err(status: i64, err: str) -> HttpFrame {
 }
 
 // Returns -1 unless `s` is a plain decimal number that fits the request limit's range.
-pub fn http_parse_content_length(s: str) -> i64 {
+pub fn http_parse_content_length(s: str) -> i64
+    post (out) => out >= -1
+{
     let n: i64 = str_len(s)
     if n == 0 || n > 15 { return -1 }
     let mut i: i64 = 0
@@ -272,6 +264,7 @@ pub fn veil_serve(v_in: VeilVault, host: str, port: i64, max_reqs: i64, timeout_
     let mut v: VeilVault = v_in
     let listen_fd: i64 = tcp_listen_addr(host, port)
     if listen_fd < 0 { return Err("failed to bind TCP listener") }
+    defer tcp_close(listen_fd)
     let bound: i64 = tcp_listen_port(listen_fd)
     signal_trap_int()
     print(str_concat(str_concat("Veil KMS v0.2.0 listening on http://", host), str_concat(":", i64_to_str(bound))))
@@ -285,6 +278,7 @@ pub fn veil_serve(v_in: VeilVault, host: str, port: i64, max_reqs: i64, timeout_
     while running {
         let cli_fd: i64 = tcp_accept_timeout(listen_fd, accept_ms)
         if cli_fd >= 0 {
+            defer tcp_close(cli_fd)
             let _rc: i64 = http_set_sock_timeouts(cli_fd, timeout_ms, timeout_ms)
             let f: HttpFrame = http_read_request(cli_fd, timeout_ms)
             let mut response: str = ""
@@ -292,11 +286,7 @@ pub fn veil_serve(v_in: VeilVault, host: str, port: i64, max_reqs: i64, timeout_
                 if locked {
                     match veil_lock_beat(v.lock_path, beat) {
                         Ok(b) => { beat = b }
-                        Err(e) => {
-                            tcp_close(cli_fd)
-                            tcp_close(listen_fd)
-                            return Err(e)
-                        }
+                        Err(e) => return Err(e),
                     }
                 }
                 let disp: HttpDispatchResult = veil_http_dispatch(v, f.request, auth_token, master_key)
@@ -307,20 +297,15 @@ pub fn veil_serve(v_in: VeilVault, host: str, port: i64, max_reqs: i64, timeout_
                 response = http_json_resp(f.status, str_concat("{\"ok\":false,\"error\":", str_concat(json_quote(f.err), "}")))
             }
             let _wr: res[i64, str] = tcp_write_all_timeout(cli_fd, response, timeout_ms)
-            tcp_close(cli_fd)
         }
         if locked {
             match veil_lock_beat(v.lock_path, beat) {
                 Ok(b) => { beat = b }
-                Err(e) => {
-                    tcp_close(listen_fd)
-                    return Err(e)
-                }
+                Err(e) => return Err(e),
             }
         }
         if signal_interrupted() { running = false }
         if max_reqs > 0 && served >= max_reqs { running = false }
     }
-    tcp_close(listen_fd)
     return Ok(served)
 }

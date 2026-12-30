@@ -9,6 +9,7 @@ pub fn veil_empty(dir: str) -> VeilVault {
     let sv: map[str, i64] = map[str, i64]()
     let ls: map[str, str] = map[str, str]()
     let lst: map[str, i64] = map[str, i64]()
+    let lids: vec[str] = vec[str]()
     return VeilVault {
         dir: dir,
         wal_path: str_concat(dir, "/wal.veil"),
@@ -20,6 +21,7 @@ pub fn veil_empty(dir: str) -> VeilVault {
         secret_names_nl: "",
         leases: ls,
         lease_status: lst,
+        lease_ids: lids,
         active_leases: 0,
         revoked_leases: 0,
         transit_ops: 0,
@@ -77,6 +79,7 @@ pub fn veil_apply_frame(v_in: VeilVault, f: WalFrame) -> VeilVault {
         if f.ver > v.key_version { v.key_version = f.ver }
     }
     if str_eq(f.op, "LEASE") {
+        if v.leases.get(f.payload).is_none() { v.lease_ids.push(f.payload) }
         v.leases.set(f.payload, f.name)
         v.lease_status.set(f.payload, 1)
         v.active_leases = v.active_leases + 1
@@ -372,4 +375,55 @@ pub fn veil_apply_replication_chunk(v_in: VeilVault, chunk: str) -> res[VeilVaul
     if str_len(lines) == 0 { return Ok(v_in) }
     v.wal_valid_len = veil_write_lines(v_in, lines)?
     return Ok(v)
+}
+
+// Atomically rewrites wal.veil with only live secrets, current key_version,
+// and active leases on a fresh Merkle chain.
+pub fn veil_compact(v_in: VeilVault) -> res[VeilVault, str]
+    uses [FS.Read, FS.Write, Clock]
+{
+    if v_in.torn_tail { return Err("WAL has a torn tail: repair it before compacting") }
+    if str_len(v_in.lock_path) > 0 && !fs_exists(v_in.lock_path) { return Err("vault writer lock lost") }
+    let now: i64 = clock_now_ms()
+    let mut nv: VeilVault = veil_empty(v_in.dir)
+    nv.lock_path = v_in.lock_path
+    let mut out_wal: str = ""
+    if v_in.key_version > 1 {
+        let rline: str = veil_encode_wal_line(nv.seq + 1, now, "ROTATE", "primary", v_in.key_version, str_concat("v", i64_to_str(v_in.key_version)), nv.last_hash)
+        nv = veil_apply_wal_line(nv, rline)?
+        out_wal = str_concat(out_wal, rline)
+    }
+    if str_len(v_in.secret_names_nl) > 0 {
+        let names: vec[str] = str_split(v_in.secret_names_nl, "\n")
+        let mut i: i64 = 0
+        while i < names.len() {
+            let name: str = names[i]
+            let payload: str = v_in.secrets.get(name).unwrap_or("")
+            if str_len(name) > 0 && str_len(payload) > 0 {
+                let ver: i64 = v_in.secret_versions.get(name).unwrap_or(1)
+                let pline: str = veil_encode_wal_line(nv.seq + 1, now, "PUT", name, ver, payload, nv.last_hash)
+                nv = veil_apply_wal_line(nv, pline)?
+                out_wal = str_concat(out_wal, pline)
+            }
+            i = i + 1
+        }
+    }
+    let mut j: i64 = 0
+    while j < v_in.lease_ids.len() {
+        let lid: str = v_in.lease_ids[j]
+        if v_in.lease_status.get(lid).unwrap_or(0) == 1 {
+            let sname: str = v_in.leases.get(lid).unwrap_or("")
+            if str_len(sname) > 0 {
+                let sver: i64 = v_in.secret_versions.get(sname).unwrap_or(1)
+                let lline: str = veil_encode_wal_line(nv.seq + 1, now, "LEASE", sname, sver, lid, nv.last_hash)
+                nv = veil_apply_wal_line(nv, lline)?
+                out_wal = str_concat(out_wal, lline)
+            }
+        }
+        j = j + 1
+    }
+    let _n: i64 = fs_write_atomic(v_in.wal_path, out_wal)?
+    nv.wal_valid_len = str_len(out_wal)
+    nv.torn_tail = false
+    return Ok(nv)
 }

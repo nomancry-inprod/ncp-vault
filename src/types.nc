@@ -67,6 +67,7 @@ pub struct VeilVault {
     secret_names_nl: str,
     leases: map[str, str],
     lease_status: map[str, i64],
+    lease_ids: vec[str],
     active_leases: i64,
     revoked_leases: i64,
     transit_ops: i64,
