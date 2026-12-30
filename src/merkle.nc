@@ -10,14 +10,17 @@ pub fn veil_blake2b_hex(data: str) -> str {
     return crypto_bytes_to_hex(crypto_blake2b(data))
 }
 
+// Scans in short windows: slicing one character at a time out of a long string
+// re-measures the whole string each time, which is quadratic on large secrets.
 pub fn find_char(s: str, ch: str, start: i64) -> i64 {
     let n: i64 = str_len(s)
-    let mut i: i64 = start
-    while i < n {
-        if str_eq(str_slice(s, i, i + 1), ch) {
-            return i
+    let mut base: i64 = start
+    while base < n {
+        let window: str = str_slice(s, base, base + 256)
+        if str_contains(window, ch) {
+            return base + str_len(str_split(window, ch)[0])
         }
-        i = i + 1
+        base = base + 256
     }
     return -1
 }

@@ -38,3 +38,7 @@ jobs:
           nc check --manifest nc.toml
           nc test src/main.nc
           nc build --release src/main.nc
+      - name: End-to-end
+        run: |
+          BIN=$(find . -maxdepth 2 -type f \( -name ncp-vault -o -name veil -o -name main \) -perm -u+x | head -1)
+          python3 tests/e2e.py "$BIN"

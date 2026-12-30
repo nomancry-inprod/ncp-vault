@@ -7,14 +7,43 @@ import engine
 import vql
 import client
 import server
+import lock
 
 pub fn print_usage() uses [IO] {
     print("Veil v0.2.0 — Zero-Trust Secrets & KMS Daemon (Pure NC)")
     print("Commands: init | exec --q <VeilQL> | stats | verify | metrics | serve --dir <path> [--port 7434] [--auth-token <tok>]")
 }
 
+// Takes the writer lock, then opens the vault and drops any torn last line.
+pub fn veil_open_writer(dir: str, wait_ms: i64, announce: bool) -> res[VeilVault, str]
+    uses [IO, FS.Read, FS.Write, Clock, Crypto.Rng]
+{
+    let lock_path: str = veil_lock_acquire(dir, wait_ms)?
+    match veil_open_and_repair(dir, announce) {
+        Ok(opened) => {
+            let mut v: VeilVault = opened
+            v.lock_path = lock_path
+            return Ok(v)
+        }
+        Err(e) => {
+            veil_lock_release(lock_path)
+            return Err(e)
+        }
+    }
+}
+
+// `exec` prints exactly one JSON document, so only the server announces a repair.
+fn veil_open_and_repair(dir: str, announce: bool) -> res[VeilVault, str]
+    uses [IO, FS.Read, FS.Write]
+{
+    let v: VeilVault = veil_open(dir)?
+    if !v.torn_tail { return Ok(v) }
+    if announce { print(str_concat("warning: repairing an incomplete last write in ", v.wal_path)) }
+    return veil_repair(v)
+}
+
 pub fn main() -> i64
-    uses [IO, FS.Read, FS.Write, Clock, CLI, Net.Listen]
+    uses [IO, FS.Read, FS.Write, Clock, CLI, Net.Listen, Crypto.Rng]
 {
     if args_len() < 2 { print_usage() return 0 }
     let cmd: str = args_get(1).unwrap_or("")
@@ -24,13 +53,21 @@ pub fn main() -> i64
     let port: i64 = parse_i64(cli_flag("--port").unwrap_or("7434"))
     let master_key: secret[bytes[32]] = veil_derive_key(secret(pass), 1, "veil-root")
 
-    let opened: res[VeilVault, str] = veil_open(dir)
+    let q: str = cli_flag("--q").unwrap_or("STATS")
+    let serving: bool = str_eq(cmd, "serve")
+    let writes: bool = serving || (str_eq(cmd, "exec") && !veil_vql_is_read_only(q))
+    // A server may have to outwait the lock of a crashed predecessor; a CLI call should fail fast.
+    let mut wait_ms: i64 = 2000
+    if serving { wait_ms = veil_lock_stale_ms() + 5000 }
+
+    let mut opened: res[VeilVault, str] = Err("vault not opened")
+    if writes { opened = veil_open_writer(dir, wait_ms, serving) } else { opened = veil_open(dir) }
     match opened {
         Err(e) => { print(str_concat("error: ", e)) return 1 }
         Ok(v) => {
             if str_eq(cmd, "exec") {
-                let q: str = cli_flag("--q").unwrap_or("STATS")
                 let cr: CmdResult = veil_exec_vql(v, q, master_key)
+                if writes { veil_lock_release(v.lock_path) }
                 print(cr.body_json)
                 if cr.ok { return 0 }
                 return 1
@@ -42,13 +79,14 @@ pub fn main() -> i64
             }
             if str_eq(cmd, "verify") {
                 let vr: VerifyResult = veil_verify_on_disk(v)
-                print(str_concat("{\"ok\":", str_concat(json_encode_bool(vr.ok), str_concat(",\"frames\":", str_concat(i64_to_str(vr.checked_frames), "}")))))
+                print(str_concat("{\"ok\":", str_concat(json_encode_bool(vr.ok), str_concat(",\"frames\":", str_concat(i64_to_str(vr.checked_frames), str_concat(",\"torn_tail\":", str_concat(json_encode_bool(vr.torn_tail), "}")))))))
                 if vr.ok { return 0 }
                 return 1
             }
             if str_eq(cmd, "metrics") { print(veil_metrics_prom(v)) return 0 }
             if str_eq(cmd, "serve") {
                 let sr: res[i64, str] = veil_serve(v, "127.0.0.1", port, 0, 5000, auth, master_key)
+                veil_lock_release(v.lock_path)
                 match sr { Ok(_) => return 0, Err(e) => { print(e) return 1 }, }
             }
         }
@@ -98,7 +136,7 @@ pub fn test_veil_vql_and_sdk_service_rotation() uses [FS.Read, FS.Write, Clock] 
     assert(str_contains(r2.body_json, "super-jwt-secret"))
 
     let c0: VeilClient = veil_client_open(dir, "prod").unwrap_or(VeilClient { tenant: "prod", vault: v })
-    let c1: VeilClient = veil_client_rotate_service_token(c0, "strata", "tok_v2_999", k1).unwrap_or(c0)
+    let c1: VeilClient = veil_client_rotate_service_token(c0, "ncp-db", "tok_v2_999", k1).unwrap_or(c0)
     assert(c1.vault.key_version >= 2)
 }
 
@@ -126,4 +164,129 @@ pub fn test_veil_http_cmd_and_replicate_routes() uses [FS.Read, FS.Write, Clock]
     assert(str_contains(r.response, "200 OK"))
     let bad_rep: HttpDispatchResult = veil_http_dispatch(v, "POST /replicate HTTP/1.1\r\nAuthorization: Bearer tok\r\n\r\n99|1|PUT|x|1|bad|bad|y\n", "tok", k1)
     assert(str_contains(bad_rep.response, "409 Conflict"))
+}
+
+fn file_text(path: str) -> str uses [FS.Read] {
+    return fs_read(path).unwrap_or("")
+}
+
+pub fn test_veil_rejected_write_leaves_wal_untouched() uses [FS.Read, FS.Write, Clock] {
+    let dir: str = str_concat("/tmp/veil2_t6_", i64_to_str(clock_now_ns()))
+    let k1: secret[bytes[32]] = veil_derive_key(secret("p6"), 1, "t")
+    let mut v: VeilVault = veil_open(dir).unwrap_or(veil_empty(dir))
+    v = veil_put_secret(v, "acme", "ok", "v1", k1).unwrap_or(v)
+    let before: str = file_text(v.wal_path)
+    assert(veil_put_secret(v, "acme", "a|b", "v2", k1).is_err())
+    assert(veil_put_secret(v, "acme", "a\nb", "v2", k1).is_err())
+    assert(veil_put_secret(v, "ac|me", "a", "v2", k1).is_err())
+    assert(veil_rotate_key(v, "a|b").is_err())
+    assert(str_len(veil_transit_enc(v, "acme", "a|b", "x", k1).err) > 0)
+    assert(str_eq(file_text(v.wal_path), before))
+    v = veil_put_secret(v, "acme", "after", "v3", k1).unwrap_or(v)
+    let re: VeilVault = veil_open(dir).unwrap_or(veil_empty(dir))
+    assert(re.seq == 2 && re.secret_count == 2)
+}
+
+pub fn test_veil_torn_tail_recovers_but_corruption_does_not() uses [FS.Read, FS.Write, Clock] {
+    let dir: str = str_concat("/tmp/veil2_t7_", i64_to_str(clock_now_ns()))
+    let k1: secret[bytes[32]] = veil_derive_key(secret("p7"), 1, "t")
+    let mut v: VeilVault = veil_open(dir).unwrap_or(veil_empty(dir))
+    v = veil_put_secret(v, "acme", "one", "v1", k1).unwrap_or(v)
+    let one: str = file_text(v.wal_path)
+    v = veil_put_secret(v, "acme", "two", "v2", k1).unwrap_or(v)
+    let both: str = file_text(v.wal_path)
+
+    // Every possible cut inside the second frame must keep the first one.
+    let mut cut: i64 = str_len(one) + 1
+    while cut < str_len(both) - 1 {
+        let _w: res[i64, str] = fs_write(v.wal_path, str_slice(both, 0, cut))
+        let t: VeilVault = veil_open(dir).unwrap_or(veil_empty(dir))
+        assert(t.torn_tail && t.seq == 1 && t.wal_valid_len == str_len(one))
+        cut = cut + 7
+    }
+    let torn: VeilVault = veil_open(dir).unwrap_or(veil_empty(dir))
+    assert(veil_put_secret(torn, "acme", "x", "y", k1).is_err())
+    let fixed: VeilVault = veil_repair(torn).unwrap_or(torn)
+    assert(!fixed.torn_tail && str_eq(file_text(v.wal_path), one))
+    let next: VeilVault = veil_put_secret(fixed, "acme", "x", "y", k1).unwrap_or(fixed)
+    assert(next.seq == 2 && veil_verify_on_disk(next).ok)
+
+    // Only the final newline is missing: the frame is whole and must be kept.
+    let _w1: res[i64, str] = fs_write(v.wal_path, str_slice(both, 0, str_len(both) - 1))
+    let whole: VeilVault = veil_open(dir).unwrap_or(veil_empty(dir))
+    assert(whole.torn_tail && whole.seq == 2)
+    assert(veil_repair(whole).is_ok() && str_eq(file_text(v.wal_path), both))
+
+    // A damaged frame that was fully written is tampering, not a torn write.
+    let _w2: res[i64, str] = fs_write(v.wal_path, str_concat(str_slice(both, 0, str_len(both) - 2), "z\n"))
+    assert(veil_open(dir).is_err())
+}
+
+pub fn test_veil_failed_append_and_partial_chunk_change_nothing() uses [FS.Read, FS.Write, Clock] {
+    let ts: str = i64_to_str(clock_now_ns())
+    let d1: str = str_concat("/tmp/veil2_t8a_", ts)
+    let d2: str = str_concat("/tmp/veil2_t8b_", ts)
+    let k1: secret[bytes[32]] = veil_derive_key(secret("p8"), 1, "t")
+    let mut leader: VeilVault = veil_open(d1).unwrap_or(veil_empty(d1))
+    leader = veil_put_secret(leader, "org", "a", "1", k1).unwrap_or(leader)
+    let good: str = file_text(leader.wal_path)
+    let follower: VeilVault = veil_open(d2).unwrap_or(veil_empty(d2))
+    assert(veil_apply_replication_chunk(follower, str_concat(good, "2|1|PUT|x|1|bad|bad|y\n")).is_err())
+    assert(!fs_exists(follower.wal_path))
+    let synced: VeilVault = veil_apply_replication_chunk(follower, good).unwrap_or(follower)
+    assert(synced.seq == 1 && synced.wal_valid_len == str_len(good))
+
+    let mut fenced: VeilVault = synced
+    fenced.lock_path = str_concat(d2, "/writer.gone.lock")
+    assert(veil_put_secret(fenced, "org", "b", "2", k1).is_err())
+    assert(str_eq(file_text(synced.wal_path), good))
+}
+
+pub fn test_veil_writer_lock_is_exclusive_and_expires() uses [FS.Read, FS.Write, Clock, Crypto.Rng] {
+    let dir: str = str_concat("/tmp/veil2_t9_", i64_to_str(clock_now_ns()))
+    let held: str = veil_lock_acquire(dir, 0).unwrap_or("")
+    assert(str_len(held) > 0)
+    assert(veil_lock_acquire(dir, 0).is_err())
+    assert(fs_exists(held))
+    veil_lock_release(held)
+    let second: str = veil_lock_acquire(dir, 0).unwrap_or("")
+    assert(str_len(second) > 0)
+
+    let old: i64 = clock_now_ms() - veil_lock_stale_ms() - 1000
+    let _w: res[i64, str] = fs_write_atomic(second, i64_to_str(old))
+    let third: str = veil_lock_acquire(dir, 0).unwrap_or("")
+    assert(str_len(third) > 0 && !fs_exists(second))
+    assert(veil_lock_beat(second, clock_now_ms()).is_err())
+    assert(veil_lock_beat(third, old).is_err())
+    assert(veil_lock_beat(third, clock_now_ms()).is_ok())
+}
+
+pub fn test_veil_http_framing_waits_for_whole_body() {
+    let head: str = "PUT /v1/secrets/s HTTP/1.1\r\ncontent-length: 12\r\n\r\n"
+    assert(http_frame_request("PUT /v1/secr").status == 0)
+    assert(http_frame_request(str_concat(head, "first-")).status == 0)
+    let full: HttpFrame = http_frame_request(str_concat(head, "first-secondEXTRA"))
+    assert(full.status == 200 && str_eq(http_extract_body(full.request), "first-second"))
+    assert(http_frame_request("POST /v1/leases/s HTTP/1.1\r\n\r\n").status == 200)
+    assert(http_frame_request("PUT /v1/secrets/s HTTP/1.1\r\n\r\n").status == 411)
+    assert(http_frame_request("POST /v1/cmd HTTP/1.1\r\n\r\nSTATS").status == 411)
+    assert(http_frame_request("PUT / HTTP/1.1\r\nContent-Length: 1x\r\n\r\na").status == 400)
+    assert(http_frame_request("PUT / HTTP/1.1\r\nContent-Length: -1\r\n\r\na").status == 400)
+    assert(http_frame_request("PUT / HTTP/1.1\r\nContent-Length: 65536\r\n\r\na").status == 413)
+    assert(http_frame_request("PUT / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n").status == 501)
+}
+
+pub fn test_find_char_across_windows() {
+    let mut pad: str = "a"
+    while str_len(pad) < 1024 { pad = str_concat(pad, pad) }
+    assert(find_char("", "|", 0) == -1)
+    assert(find_char("|", "|", 0) == 0)
+    assert(find_char("|a|", "|", 1) == 2)
+    assert(find_char("|a", "|", 1) == -1)
+    for at in [255, 256, 257, 511, 512, 1000] {
+        let s: str = str_concat(str_slice(pad, 0, at), "|tail|")
+        assert(find_char(s, "|", 0) == at)
+        assert(find_char(s, "|", at) == at)
+        assert(find_char(s, "|", at + 1) == at + 5)
+    }
 }
