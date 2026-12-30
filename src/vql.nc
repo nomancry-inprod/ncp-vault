@@ -106,6 +106,24 @@ pub fn veil_exec_vql(v_in: VeilVault, query: str, master_key: secret[bytes[32]])
         let j: str = str_concat("{\"ok\":true,\"seq\":", str_concat(i64_to_str(st.seq), str_concat(",\"secrets\":", str_concat(i64_to_str(st.secret_count), str_concat(",\"key_version\":", str_concat(i64_to_str(st.key_version), "}"))))))
         return CmdResult { vault: v_in, ok: true, status: 200, body_json: j }
     }
+    if str_eq(op, "COMPACT") {
+        let cr: res[VeilVault, str] = veil_compact(v_in)
+        match cr {
+            Ok(nv) => {
+                let mut j: str = "{\"ok\":true,\"compacted_seq\":"
+                j = str_concat(j, i64_to_str(nv.seq))
+                j = str_concat(j, ",\"secrets\":")
+                j = str_concat(j, i64_to_str(nv.secret_count))
+                j = str_concat(j, ",\"active_leases\":")
+                j = str_concat(j, i64_to_str(nv.active_leases))
+                j = str_concat(j, ",\"merkle_root\":")
+                j = str_concat(j, json_quote(nv.last_hash))
+                j = str_concat(j, "}")
+                return CmdResult { vault: nv, ok: true, status: 200, body_json: j }
+            }
+            Err(e) => return CmdResult { vault: v_in, ok: false, status: 500, body_json: str_concat("{\"ok\":false,\"error\":", str_concat(json_quote(e), "}")) },
+        }
+    }
     if str_eq(op, "VERIFY") {
         let vr: VerifyResult = veil_verify_on_disk(v_in)
         return CmdResult { vault: v_in, ok: vr.ok, status: 200, body_json: str_concat("{\"ok\":", str_concat(json_encode_bool(vr.ok), str_concat(",\"frames\":", str_concat(i64_to_str(vr.checked_frames), str_concat(",\"torn_tail\":", str_concat(json_encode_bool(vr.torn_tail), "}")))))) }

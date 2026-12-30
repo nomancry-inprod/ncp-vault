@@ -95,7 +95,10 @@ pub fn veil_aead_seal(
     name: str,
     ver: i64,
     plaintext: str
-) -> str {
+) -> str
+    pre ver >= 1
+    post (out) => str_starts_with(out, "VENC1:")
+{
     let nonce_hex: str = veil_nonce_hex(seq, tenant, name, ver)
     let nonce: bytes[24] = hex_to_bytes24(nonce_hex)
     let ct_hex: str = crypto_aead_encrypt(key, nonce, plaintext)

@@ -328,3 +328,73 @@ pub fn test_veil_validated_port_boundaries() {
         Err(msg) => assert(!str_contains(msg, "secret-bad-port-sentinel")),
     }
 }
+
+pub fn test_veil_compact_shrinks_wal_and_preserves_state()
+    uses [FS.Read, FS.Write, Clock]
+{
+    let dir: str = str_concat("/tmp/veil_cmp_", i64_to_str(clock_now_ns()))
+    let mk: secret[bytes[32]] = veil_derive_key(secret("veil-cmp-pass"), 1, "cmp")
+    let mut v: VeilVault = veil_open(dir).unwrap_or(veil_empty(dir))
+    v = veil_put_secret(v, "default", "db_pass", "v1-old", mk).unwrap_or(v)
+    v = veil_put_secret(v, "default", "db_pass", "v2-old", mk).unwrap_or(v)
+    v = veil_rotate_key(v, "primary").unwrap_or(v)
+    v = veil_put_secret(v, "default", "db_pass", "v3-live", mk).unwrap_or(v)
+    v = veil_put_secret(v, "default", "api_key", "key-live", mk).unwrap_or(v)
+    let lo1: LeaseOutcome = veil_lease_open(v, "default", "db_pass", 60000, mk)
+    v = lo1.vault
+    v = veil_lease_revoke_by_id(v, lo1.lease_id).unwrap_or(v)
+    let lo2: LeaseOutcome = veil_lease_open(v, "default", "api_key", 60000, mk)
+    v = lo2.vault
+    let tr: TransitOutcome = veil_transit_enc(v, "default", "t1", "ephemeral", mk)
+    v = tr.vault
+    let wal_before: str = fs_read(v.wal_path).unwrap_or("")
+
+    // Negative: unauthorized POST /v1/compact and empty token must return 401 and leave WAL intact
+    let u1: HttpDispatchResult = veil_http_dispatch(v, "POST /v1/compact HTTP/1.1\r\nAuthorization: Bearer wrong\r\n\r\n", "vtok", mk)
+    assert(str_contains(u1.response, "401"))
+    let u2: HttpDispatchResult = veil_http_dispatch(v, "POST /v1/compact HTTP/1.1\r\nAuthorization: Bearer vtok\r\n\r\n", "", mk)
+    assert(str_contains(u2.response, "401"))
+    assert(str_eq(fs_read(v.wal_path).unwrap_or(""), wal_before))
+
+    // Positive: case-insensitive authorization header + compaction shrinks WAL
+    let ok_r: HttpDispatchResult = veil_http_dispatch(v, "POST /v1/compact HTTP/1.1\r\nauthorization: Bearer vtok\r\n\r\n", "vtok", mk)
+    assert(str_contains(ok_r.response, "200 OK"))
+    assert(str_contains(ok_r.response, "\"compacted_seq\":4"))
+    assert(str_contains(ok_r.response, "\"secrets\":2"))
+    assert(str_contains(ok_r.response, "\"active_leases\":1"))
+    v = ok_r.vault
+    let wal_after: str = fs_read(v.wal_path).unwrap_or("")
+    assert(str_len(wal_after) < str_len(wal_before))
+    let vr: VerifyResult = veil_verify_on_disk(v)
+    assert(vr.ok && !vr.torn_tail)
+
+    // Reopen and verify all live state survived
+    let mut reopened: VeilVault = veil_open(dir).unwrap_or(veil_empty(dir))
+    assert(reopened.seq == 4)
+    assert(reopened.key_version == 2)
+    assert(reopened.secret_count == 2)
+    assert(reopened.active_leases == 1)
+    let chk: LeaseOutcome = veil_lease_open(reopened, "default", "db_pass", 60000, mk)
+    assert(str_eq(chk.secret_value, "v3-live"))
+    reopened = chk.vault
+    assert(veil_lease_revoke_by_id(reopened, lo2.lease_id).is_ok())
+}
+
+pub fn test_veil_compact_rejects_torn_tail_and_uses_fake_clock()
+    uses [FS.Read, FS.Write, Clock]
+{
+    let dir: str = str_concat("/tmp/veil_torn_cmp_", i64_to_str(clock_now_ns()))
+    let mk: secret[bytes[32]] = veil_derive_key(secret("veil-torn-pass"), 1, "torn")
+    let mut v: VeilVault = veil_open(dir).unwrap_or(veil_empty(dir))
+    v = veil_put_secret(v, "default", "s1", "val1", mk).unwrap_or(v)
+    let raw: str = fs_read(v.wal_path).unwrap_or("")
+    assert(fs_write(v.wal_path, str_concat(raw, "2|0|PUT|broken")).is_ok())
+    let torn_v: VeilVault = veil_open(dir).unwrap_or(veil_empty(dir))
+    assert(torn_v.torn_tail)
+    assert(veil_compact(torn_v).is_err())
+
+    provide { FakeClock } {
+        let now: i64 = clock_now_ms()
+        assert_eq(now, 1700000000000)
+    }
+}
