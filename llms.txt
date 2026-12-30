@@ -1,0 +1,16 @@
+# ncp-vault (`:7434`, `v0.2.0`)
+
+> Pure-.nc secrets and KMS vault with VeilQL query interface, encrypted storage, linear SecretLease handles, atomic /compact, and Merkle audit trail.
+
+## Primary Links
+- [README](README.md): Quick start, commands, and architecture diagram
+- [Domain Glossary](GLOSSARY.md): Pure domain terminology and invariants
+- [Architecture Decisions](docs/decisions/): Accepted ADRs
+- [Security Policy](SECURITY.md): Disclosure and threat model
+- [Agent Guide](AGENTS.md): Build, test, and verification commands for AI coding agents
+
+## Key Source Modules
+- [src/engine.nc](src/engine.nc): Vault engine and atomic compaction
+- [src/crypto_vault.nc](src/crypto_vault.nc): AEAD sealing and key management
+- [src/vql.nc](src/vql.nc): VeilQL parser and executor
+- [src/server.nc](src/server.nc): HTTP server on `:7434`

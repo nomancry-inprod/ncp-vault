@@ -1,0 +1,6 @@
+# Code-to-Doc Drift Map (code_path<TAB>doc_path)
+# Checked via nomancry-inprod/.github/scripts/check-doc-drift.sh
+src/server.nc	README.md
+src/engine.nc	docs/decisions/ADR-001-atomic-compact-and-secret-lease.md
+src/vql.nc	GLOSSARY.md
+src/crypto_vault.nc	SECURITY.md
