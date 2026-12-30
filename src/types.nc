@@ -3,6 +3,13 @@ mod types
 // Compile-time linear secret lease: every leased secret MUST be consumed
 // by `veil_lease_revoke`. Forgetting to revoke or double-revoking is
 // rejected statically by `nc check`.
+// Compile-time Validated Type (Nomancry v4.1+) for TCP listen ports (0 = ephemeral, 1..=65535 = explicit).
+pub type ListenPort = i64 where self >= 0 && self <= 65535
+
+pub fn parse_listen_port(raw: str) -> res[ListenPort, str] {
+    return ListenPort.parse(untrusted(raw))
+}
+
 pub linear struct SecretLease {
     token: str,
 }
