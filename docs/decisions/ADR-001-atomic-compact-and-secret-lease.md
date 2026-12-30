@@ -23,4 +23,4 @@ Enforce explicit capability checks, `pre`/`post` contracts on auth/sealing/conte
 
 - **Positive:** Deterministic secret lifecycle, crash-safe compaction verified with torn-tail tests, and `provide { FakeClock }` testability.
 - **Negative / Trade-offs:** Compaction temporarily requires extra disk headroom while building the compacted snapshot before atomic swap.
-- **Follow-up / Verification:** Verified on `nc v4.4.0` via `nc check`, `nc test`, and `nc build --release`.
+- **Follow-up / Verification:** Verified on `nc v0.0.41` via `nc check`, `nc test`, and `nc build --release`.
